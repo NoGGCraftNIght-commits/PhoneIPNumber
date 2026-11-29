@@ -353,6 +353,7 @@ fun Home(onLogout: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = buildList {
         add("Telefon" to Icons.Rounded.Dialpad)
+        add("Kontakte" to Icons.Rounded.Contacts)
         if (BuildConfig.ADMIN) add("Konten" to Icons.Rounded.Group)
         add("Profil" to Icons.Rounded.Person)
     }
@@ -375,6 +376,7 @@ fun Home(onLogout: () -> Unit) {
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tabs[tab].first) {
                 "Telefon" -> DialerTab()
+                "Kontakte" -> ContactsTab(onCall = { Phone.dial(it) })
                 "Konten" -> AccountsTab()
                 else -> ProfileTab(onLogout)
             }
@@ -526,7 +528,7 @@ fun DialerTab() {
 
 @Composable
 fun CallScreen(call: CallState) {
-    val name = call.peerName.ifEmpty { call.peer }
+    val name = Book.nameFor(call.peer, call.peerName)
     val ringing = call.phase == Phase.Incoming || call.phase == Phase.Outgoing
     val pulse = rememberInfiniteTransition(label = "pulse")
     val scale by pulse.animateFloat(1f, if (ringing) 1.18f else 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "s")

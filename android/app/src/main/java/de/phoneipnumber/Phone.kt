@@ -42,6 +42,7 @@ data class CallState(
     val speaker: Boolean = false,
     val code: String = "",
     val info: String = "",
+    val incoming: Boolean = false,
 )
 
 /**
@@ -153,7 +154,7 @@ object Phone {
             "answer" -> if (sameCall && c.phase == Phase.Outgoing) {
                 remoteSdp = m.getString("sdp")
                 stopSounds()
-                call.value = c.copy(phase = Phase.Connecting, info = "Verbinde…")
+                call.value = c.copy(phase = Phase.Connecting, info = "Verbinde…", peerName = m.optString("fromName"))
                 pc?.setRemoteDescription(Sdp(), SessionDescription(SessionDescription.Type.ANSWER, remoteSdp))
             }
             "reject" -> if (sameCall) end(false, "Abgelehnt")
@@ -183,7 +184,7 @@ object Phone {
             return
         }
         remoteSdp = m.getString("sdp")
-        call.value = CallState(Phase.Incoming, peer = m.getString("from"), peerName = m.optString("fromName"), callId = m.optString("callId"))
+        call.value = CallState(Phase.Incoming, peer = m.getString("from"), peerName = m.optString("fromName"), callId = m.optString("callId"), incoming = true)
         ring()
         timeout = later(45) {
             if (call.value.phase == Phase.Incoming) { send("reject"); end(false, "Verpasster Anruf") }
@@ -269,6 +270,12 @@ object Phone {
         val c = call.value
         if (c.phase == Phase.Idle) return
         if (send) send("hangup")
+        val kind = when {
+            !c.incoming -> Book.Kind.Out
+            c.since > 0 -> Book.Kind.In
+            else -> Book.Kind.Missed
+        }
+        Book.addHistory(c.peer, c.peerName, kind)
         timeout?.cancel(false)
         stopSounds()
         pc?.let { runCatching { it.close(); it.dispose() } }

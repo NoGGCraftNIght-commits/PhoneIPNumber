@@ -91,7 +91,7 @@ class PhoneService : Service() {
 
     private fun status(c: Conn, call: CallState, number: String?): Notification {
         val text = when {
-            call.phase == Phase.Active -> "Im Gespräch mit ${call.peerName.ifEmpty { call.peer }}"
+            call.phase == Phase.Active -> "Im Gespräch mit ${Book.nameFor(call.peer, call.peerName)}"
             call.phase != Phase.Idle -> "Anruf…"
             c == Conn.Online -> "Erreichbar unter $number"
             c == Conn.Connecting -> "Verbinde mit Server…"
@@ -110,7 +110,7 @@ class PhoneService : Service() {
     }
 
     private fun incoming(call: CallState): Notification {
-        val name = call.peerName.ifEmpty { call.peer }
+        val name = Book.nameFor(call.peer, call.peerName)
         val accept = open(ACTION_ACCEPT, 2)
         val decline = service(ACTION_DECLINE, 3)
         val b = Notification.Builder(this, CH_CALL)

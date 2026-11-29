@@ -24,6 +24,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.prefs = getSharedPreferences("pip", Context.MODE_PRIVATE)
+        Book.load()
     }
 }
 
