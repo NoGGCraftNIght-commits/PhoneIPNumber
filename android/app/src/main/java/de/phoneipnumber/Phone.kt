@@ -98,9 +98,9 @@ object Phone {
     private fun open() {
         if (ws != null || Store.token.isEmpty() || Store.server.isEmpty()) return
         conn.value = Conn.Connecting
-        val req = Request.Builder().url("ws://${Store.server}/api/ws")
+        val req = Request.Builder().url("${Api.ws()}://${Store.server}/api/ws")
             .header("Authorization", "Bearer ${Store.token}").build()
-        ws = Api.http.newWebSocket(req, object : WebSocketListener() {
+        ws = Api.client().newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = post { retry = 0 }
             override fun onMessage(webSocket: WebSocket, text: String) = post {
                 if (webSocket === ws) handle(JSONObject(text))

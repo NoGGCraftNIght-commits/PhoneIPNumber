@@ -11,6 +11,9 @@ Selbst gehostete, Ende-zu-Ende-verschlüsselte Telefonie über Tailscale. Nummer
 ## Schnellstart
 
 1. Debian-Container: Tailscale installieren und `tailscale up` ausführen.
-2. Aus dem neuesten Release `phoneipnumber-server-linux-amd64`, `install.sh` und `phoneipnumber.service` laden und `sh install.sh` ausführen.
+2. Aus dem neuesten Release `phoneipnumber-server-linux-amd64`, `install.sh`, `update.sh` und `phoneipnumber.service` laden und `sh install.sh` ausführen.
 3. Admin-App installieren, Tailscale-IP des Servers und den angezeigten Einrichtungscode eingeben.
 4. Im Tab „Konten“ Leute anlegen. Sie nutzen die normale App.
+5. Updates: `phoneipnumber-update` auf dem Server. Die Apps melden neue Versionen selbst.
+
+Web-Dashboard: `http://<tailscale-ip>:8080` oder `https://<lan-ip>:8443`. Ohne Tailscale geht es auch im Heimnetz oder über eine öffentliche IP, siehe [DEVELOPER.md](DEVELOPER.md).

@@ -5,17 +5,18 @@ Private Telefonie für einen geschlossenen Kreis. Jede „Telefonnummer“ ist e
 ## Aufbau
 
 ```
-Handy (App) ──Tailscale/WireGuard──▶ Server (Debian)
-   │  HTTP  :8080  Login, Konten, API
-   │  WS    :8080  /api/ws  Signaling (Anruf-Aufbau)
-   └─ UDP   :3478  TURN-Relay (verschlüsselte Audiopakete)
+Handy/Browser ──Tailscale──────▶ :8080  HTTP   (nur auf der Tailscale-IP, WireGuard verschlüsselt)
+Handy/Browser ──Heimnetz/Internet▶ :8443  HTTPS  (alle Netzwerkkarten, Schlüssel-Pinning)
+                                 :3478  UDP    TURN-Relay (verschlüsselte Audiopakete)
+Auf beiden Ports: API, WebSocket /api/ws, Web-Dashboard unter /
 ```
 
 | Teil | Pfad | Technik |
 |---|---|---|
 | Server | `server/` | Go, eine Programmdatei, ~7 MB, keine Datenbank-Software nötig |
 | Apps | `android/` | Kotlin + Jetpack Compose, WebRTC (`stream-webrtc-android`), OkHttp |
-| Deploy | `deploy/` | `install.sh` + systemd-Unit für Debian |
+| Dashboard | `server/web/` | Admin-Weboberfläche, steckt in der Programmdatei |
+| Deploy | `deploy/` | `install.sh`, `update.sh` und systemd-Unit für Debian |
 | CI | `.github/workflows/build.yml` | Tests, Server-Builds, beide APKs, Release |
 | Infoseite | `docs/index.html` | Statische Seite für GitHub Pages (Ordner `/docs`) |
 
@@ -61,10 +62,11 @@ curl -fsSL https://tailscale.com/install.sh | sh
 tailscale up
 ```
 
-Lade aus dem neuesten Release diese drei Dateien in einen Ordner im Container:
+Lade aus dem neuesten Release diese vier Dateien in einen Ordner im Container:
 
 - `phoneipnumber-server-linux-amd64` (Raspberry Pi: `-arm64`)
 - `install.sh`
+- `update.sh`
 - `phoneipnumber.service`
 
 Dann:
@@ -89,18 +91,72 @@ Ohne systemd (z. B. Docker mit `network_mode: host` und Tailscale auf dem Host) 
 
 | Flag | Standard | Bedeutung |
 |---|---|---|
-| `-ip` | automatisch | Adresse zum Lauschen. Standard: die erste 100.64/10-Adresse (Tailscale) |
-| `-port` | `8080` | HTTP und WebSocket |
+| `-ip` | automatisch | Hauptadresse. Standard: Tailscale-IP (100.64/10), sonst die erste LAN-IPv4 |
+| `-port` | `8080` | Unverschlüsseltes HTTP, nur auf einer Tailscale-IP |
+| `-tls-port` | `8443` | HTTPS auf allen Netzwerkkarten für Heimnetz und Internet. `0` schaltet es ab |
 | `-turn-port` | `3478` | TURN über UDP. Relay-Ports: `49160–49200/udp` |
 | `-data` | `./data` | Ordner für `db.json` |
 
 ## Admin-App: Ablauf
 
 1. Tailscale auf dem Handy einschalten.
-2. Admin-App öffnen und die Server-Adresse eingeben, z. B. `100.101.102.103:8080` oder `server.tailXXXX.ts.net:8080`.
+2. Admin-App öffnen und die Server-Adresse eingeben, z. B. `100.101.102.103` oder `server.tailXXXX.ts.net` (Tailscale) oder `192.168.1.50` (Heimnetz). Statt der App geht auch das Web-Dashboard.
 3. Einrichtungscode, Benutzername und Passwort eingeben. Du bekommst die Nummer `192.168.0.1`.
 4. Im Tab **Konten** auf **+ Konto** tippen. Wähle Person oder Bot, das Passwort wird automatisch erzeugt, die Nummer ist optional.
 5. Gib der Person Server-Adresse, Benutzername und Passwort. Sie installiert die normale **PhoneIPNumber**-App.
+
+## Web-Dashboard
+
+Im Browser kannst du dasselbe wie in der Admin-App, nur ohne Anrufe:
+
+- **Über Tailscale:** `http://<tailscale-ip>:8080`
+- **Im Heimnetz:** `https://192.168.1.50:8443`. Der Browser warnt beim ersten Mal, weil das Zertifikat selbst signiert ist. Vergleiche vorher den Fingerprint (siehe unten).
+
+Angemeldet wird nur mit dem Admin-Konto. Beim ersten Start kannst du den Server auch direkt im Dashboard einrichten. Die Sitzung endet, wenn du den Tab schließt.
+
+## Ohne Tailscale: Heimnetz oder öffentliche IP
+
+Die Apps verbinden sich auch mit `192.168.1.50` oder einer öffentlichen IP. Dann läuft alles über HTTPS (Port `8443`) mit **Schlüssel-Pinning**:
+
+1. Beim ersten Verbinden zeigt die App den Schlüssel-Fingerprint des Servers.
+2. Vergleiche ihn mit dem Server:
+   ```bash
+   journalctl -u phoneipnumber | grep Fingerprint | tail -1
+   ```
+   Er steht auch im Web-Dashboard unten.
+3. Nur wenn beide gleich sind, auf „Stimmt überein“ tippen. Danach akzeptiert die App nur noch genau diesen Server. Ein Angreifer im WLAN kann sich nicht dazwischenschalten.
+
+Zertifikat und Schlüssel liegen in `/var/lib/phoneipnumber/tls.crt` und `tls.key` und bleiben bei Updates erhalten. Löschst du sie, bekommt der Server einen neuen Schlüssel und alle Apps müssen sich neu verbinden.
+
+**Öffentliche IP:** Im Router zwei Weiterleitungen auf den Server anlegen:
+
+- TCP `8443`
+- UDP `3478`
+
+Der Server ist dann aus dem Internet erreichbar. Er ist zwar mit Login, Sperre nach Fehlversuchen und Pinning geschützt, trotzdem bleibt Tailscale die sicherere Wahl. DNS-Namen gehen außer `*.ts.net` nicht, nimm die IP.
+
+## Updates
+
+**Server** (Daten bleiben erhalten: Konten, Nummern, Keys, Zertifikat):
+
+```bash
+phoneipnumber-update
+```
+
+Das Skript macht Folgendes:
+
+1. Lädt das neueste Release und prüft die SHA-256-Prüfsummen.
+2. Sichert `db.json` als `db.json.bak-<alte-version>`.
+3. Tauscht die Programmdatei aus.
+4. Startet den Server neu. Startet die neue Version nicht, stellt es die alte automatisch wieder her.
+
+Einmalig für Server, die vor `update.sh` installiert wurden:
+
+```bash
+curl -fsSLO https://github.com/NoGGCraftNIght-commits/PhoneIPNumber/releases/latest/download/update.sh && sh update.sh
+```
+
+**Apps:** Beim Start sucht die App auf GitHub nach einer neuen Version. Ein Hinweis erscheint im Telefon-Tab, manuell geht es unter Profil → „Nach Updates suchen“. Android installiert ein Update nur, wenn es mit demselben Key signiert ist (siehe „Signatur“). Ohne eigenen Key lehnt Android das Update ab, dann die alte App einmal deinstallieren.
 
 ## Andere Leute ins Tailnet holen
 

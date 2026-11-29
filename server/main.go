@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -16,20 +17,31 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+// version is set by CI: -ldflags "-X main.version=1.0.N"
+var version = "dev"
 
 func main() {
-	ip := flag.String("ip", "", "address to listen on (default: auto-detect Tailscale 100.x address)")
-	port := flag.Int("port", 8080, "HTTP/WebSocket port")
+	ip := flag.String("ip", "", "main address (default: Tailscale 100.x, else first LAN IPv4)")
+	port := flag.Int("port", 8080, "plain HTTP port, only on a Tailscale address")
+	tlsPort := flag.Int("tls-port", 8443, "HTTPS port on all interfaces for LAN/public access (0 = off)")
 	turnPort := flag.Int("turn-port", 3478, "TURN UDP port")
 	dataDir := flag.String("data", "./data", "data directory")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	if *ip == "" {
 		*ip = tailscaleIP()
-		if *ip == "" {
-			log.Fatal("no Tailscale address (100.64.0.0/10) found. Start Tailscale first or pass -ip")
-		}
+	}
+	if *ip == "" {
+		*ip = lanIP()
+		log.Printf("no Tailscale address found, using %s (HTTPS only)", *ip)
+	}
+	if *ip == "" {
+		log.Fatal("no usable IPv4 address found, pass -ip")
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatal(err)
@@ -40,7 +52,11 @@ func main() {
 	}
 
 	app := newApp(st, *ip, *turnPort)
-	turnSrv, err := startTURN(*ip, *turnPort, app.turnSecret())
+	turnListen := *ip
+	if *tlsPort > 0 {
+		turnListen = "0.0.0.0" // LAN/public clients reach TURN on whatever address they use
+	}
+	turnSrv, err := startTURN(turnListen, *ip, *turnPort, app.turnSecret())
 	if err != nil {
 		log.Fatal("TURN: ", err)
 	}
@@ -50,23 +66,58 @@ func main() {
 		app.setupCode = randomCode()
 		log.Printf("=== FIRST START ===")
 		log.Printf("Setup code: %s", app.setupCode)
-		log.Printf("Open the Admin app, enter server %s:%d and this code.", *ip, *port)
+		log.Printf("Enter it in the Admin app or the web dashboard (port %d via Tailscale, %d via HTTPS).", *port, *tlsPort)
 	}
 
-	addr := net.JoinHostPort(*ip, strconv.Itoa(*port))
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           app.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	handler := app.routes()
+	newServer := func(addr string) *http.Server {
+		return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	}
-	log.Printf("PhoneIPNumber %s listening on http://%s (TURN udp %d)", version, addr, *turnPort)
-	log.Fatal(srv.ListenAndServe())
+	errc := make(chan error, 2)
+	running := 0
+	if *tlsPort > 0 {
+		cert, fp, err := loadOrCreateCert(*dataDir)
+		if err != nil {
+			log.Fatal("TLS: ", err)
+		}
+		app.fingerprint = fp
+		srv := newServer(net.JoinHostPort("0.0.0.0", strconv.Itoa(*tlsPort)))
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		log.Printf("HTTPS on all interfaces, port %d. Fingerprint: %s", *tlsPort, fp)
+		go func() { errc <- srv.ListenAndServeTLS("", "") }()
+		running++
+	}
+	// Plain HTTP only inside Tailscale (WireGuard encrypts it); never on LAN/public.
+	if isTailscale(*ip) {
+		addr := net.JoinHostPort(*ip, strconv.Itoa(*port))
+		log.Printf("HTTP on http://%s", addr)
+		go func() { errc <- newServer(addr).ListenAndServe() }()
+		running++
+	}
+	if running == 0 {
+		log.Fatal("nothing to listen on: no Tailscale address and -tls-port 0")
+	}
+	log.Printf("PhoneIPNumber %s running (TURN udp %d)", version, *turnPort)
+	log.Fatal(<-errc)
+}
+
+var cgnat = func() *net.IPNet { _, n, _ := net.ParseCIDR("100.64.0.0/10"); return n }()
+
+func isTailscale(ip string) bool { p := net.ParseIP(ip); return p != nil && cgnat.Contains(p) }
+
+// lanIP returns the first non-loopback IPv4 (used when Tailscale is not installed).
+func lanIP() string {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			return n.IP.String()
+		}
+	}
+	return ""
 }
 
 // tailscaleIP returns the first IPv4 in the Tailscale CGNAT range 100.64.0.0/10.
 func tailscaleIP() string {
-	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && cgnat.Contains(n.IP) {

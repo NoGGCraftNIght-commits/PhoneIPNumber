@@ -4,8 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"net/http"
 	"strconv"
@@ -16,12 +18,16 @@ import (
 
 const tokenTTL = 30 * 24 * time.Hour
 
+//go:embed web
+var webFiles embed.FS
+
 type app struct {
-	st        *store
-	ip        string
-	turnPort  int
-	hub       *hub
-	setupCode string // empty once an admin exists
+	st          *store
+	ip          string
+	turnPort    int
+	hub         *hub
+	setupCode   string // empty once an admin exists
+	fingerprint string // TLS public-key fingerprint, empty if HTTPS is off
 
 	rlMu  sync.Mutex
 	fails map[string]*failCount
@@ -63,7 +69,22 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/users/{id}", a.auth(true, a.deleteUser))
 	mux.HandleFunc("POST /api/users/{id}/apikey", a.auth(true, a.newKey))
 	mux.HandleFunc("DELETE /api/users/{id}/apikey", a.auth(true, a.revokeKey))
+	web, _ := fs.Sub(webFiles, "web")
+	mux.Handle("GET /", dashboardHeaders(http.FileServerFS(web)))
 	return hostGuard(mux)
+}
+
+// dashboardHeaders: no inline/foreign scripts, no framing (clickjacking), no referrer leaks.
+func dashboardHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // hostGuard blocks DNS-rebinding: a web page must not reach this API through its own domain.
@@ -92,7 +113,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+func fail(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -220,7 +243,7 @@ func (a *app) auth(adminOnly bool, h authedHandler) http.HandlerFunc {
 // ---------- public ----------
 
 func (a *app) info(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"name": "PhoneIPNumber", "version": version, "setupRequired": !a.st.hasAdmin()})
+	writeJSON(w, 200, map[string]any{"name": "PhoneIPNumber", "version": version, "setupRequired": !a.st.hasAdmin(), "tlsFingerprint": a.fingerprint})
 }
 
 type credentials struct {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -87,9 +88,14 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 
-	go h.writer(c, me)
+	// TURN address = the address this client reached us on (Tailscale, LAN or public IP).
+	host := r.Host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		host = hh
+	}
+	go h.writer(c, me, host)
 
-	hello, _ := json.Marshal(map[string]any{"type": "hello", "number": me, "username": myName, "ice": h.iceServers(me)})
+	hello, _ := json.Marshal(map[string]any{"type": "hello", "number": me, "username": myName, "ice": h.iceServers(me, host)})
 	c.trySend(hello)
 
 	conn.SetReadLimit(64 << 10)
@@ -153,16 +159,16 @@ func (c *client) trySend(b []byte) (ok bool) {
 
 // iceServers returns fresh TURN credentials (24 h). Re-sent every 6 h so long-lived
 // connections never call with expired credentials.
-func (h *hub) iceServers(num string) []map[string]any {
+func (h *hub) iceServers(num, host string) []map[string]any {
 	user, pass, _ := turn.GenerateLongTermTURNRESTCredentials(h.a.turnSecret(), num, 24*time.Hour)
 	return []map[string]any{{
-		"urls":       []string{"turn:" + h.a.ip + ":" + itoa(h.a.turnPort) + "?transport=udp"},
+		"urls":       []string{"turn:" + net.JoinHostPort(host, itoa(h.a.turnPort)) + "?transport=udp"},
 		"username":   user,
 		"credential": pass,
 	}}
 }
 
-func (h *hub) writer(c *client, num string) {
+func (h *hub) writer(c *client, num, host string) {
 	ping := time.NewTicker(25 * time.Second)
 	refresh := time.NewTicker(6 * time.Hour)
 	defer func() {
@@ -182,7 +188,7 @@ func (h *hub) writer(c *client, num string) {
 				return
 			}
 		case <-refresh.C:
-			b, _ := json.Marshal(map[string]any{"type": "ice", "ice": h.iceServers(num)})
+			b, _ := json.Marshal(map[string]any{"type": "ice", "ice": h.iceServers(num, host)})
 			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := c.conn.WriteMessage(websocket.TextMessage, b); err != nil {
 				return

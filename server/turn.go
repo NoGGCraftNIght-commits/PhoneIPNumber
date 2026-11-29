@@ -11,8 +11,9 @@ func itoa(i int) string { return strconv.Itoa(i) }
 
 // startTURN relays the (still DTLS-SRTP encrypted) call media for phones that cannot reach
 // each other directly, e.g. when the server node is shared to other Tailscale users.
-func startTURN(ip string, port int, secret string) (*turn.Server, error) {
-	pc, err := net.ListenPacket("udp4", net.JoinHostPort(ip, itoa(port)))
+// listen is where clients connect (0.0.0.0 with LAN access); ip is the relay address.
+func startTURN(listen, ip string, port int, secret string) (*turn.Server, error) {
+	pc, err := net.ListenPacket("udp4", net.JoinHostPort(listen, itoa(port)))
 	if err != nil {
 		return nil, err
 	}

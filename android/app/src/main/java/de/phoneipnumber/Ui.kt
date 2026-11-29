@@ -214,6 +214,8 @@ fun AuthScreen(onDone: () -> Unit) {
     var pass by remember { mutableStateOf("") }
     var pass2 by remember { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
+    var fp by rememberSaveable { mutableStateOf("") } // fingerprint waiting for confirmation
+    var pending by rememberSaveable { mutableStateOf("") } // host:port waiting for confirmation
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
@@ -244,25 +246,50 @@ fun AuthScreen(onDone: () -> Unit) {
 
         when (step) {
             "server" -> {
-                Field(server, { server = it }, "Server-Adresse", placeholder = "100.x.y.z:8080", keyboard = KeyboardType.Uri, mono = true)
-                Text("Tailscale-IP oder MagicDNS-Name (*.ts.net) deines Servers. Tailscale muss auf diesem Handy laufen.",
+                Field(server, { server = it }, "Server-Adresse", placeholder = "100.x.y.z oder 192.168.1.50", keyboard = KeyboardType.Uri, mono = true)
+                Text("Tailscale-IP (100.x / *.ts.net), Heimnetz-IP (z. B. 192.168.1.50) oder öffentliche IP des Servers.",
                     color = Pal.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 ErrorText(error)
                 Spacer(Modifier.height(16.dp))
                 PrimaryButton("Weiter", busy = busy, enabled = server.isNotBlank(), onClick = {
                     val s = Api.normalizeServer(server)
-                    if (s == null) { error = "Nur Tailscale-Adressen erlaubt (100.64.x.x – 100.127.x.x oder *.ts.net)"; return@PrimaryButton }
+                    if (s == null) { error = "Bitte eine IP-Adresse oder *.ts.net-Namen eingeben"; return@PrimaryButton }
                     go {
                         Store.token = ""
-                        val setup = Api.obj("GET", "/api/info", server = s).optBoolean("setupRequired")
-                        Store.server = s; server = s
-                        when {
-                            !setup -> step = "login"
-                            BuildConfig.ADMIN -> step = "setup"
-                            else -> error = "Server ist noch nicht eingerichtet. Der Admin richtet ihn mit der Admin-App ein."
+                        if (s.tailscale) {
+                            Store.pin = ""
+                            connectInfo(s.hostPort, onSetup = { step = "setup" }, onLogin = { step = "login" }, onError = { error = it })
+                            server = s.hostPort
+                        } else {
+                            fp = Api.probe(s.hostPort); pending = s.hostPort; step = "pin"
                         }
                     }
                 })
+            }
+            "pin" -> {
+                CardBox {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Lock, null, tint = Pal.amber, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Server-Schlüssel prüfen", fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("Ohne Tailscale schützt nur dieser Schlüssel vor Mithören. Vergleiche ihn mit dem Server-Log oder dem Web-Dashboard:",
+                        color = Pal.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    Text(fp, fontFamily = Mono, fontSize = 15.sp, lineHeight = 24.sp)
+                    Text("journalctl -u phoneipnumber | grep Fingerprint", fontFamily = Mono, fontSize = 11.sp, color = Pal.accent, modifier = Modifier.padding(top = 8.dp))
+                }
+                ErrorText(error)
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton("Stimmt überein, verbinden", busy = busy, onClick = {
+                    go {
+                        Store.pin = fp
+                        connectInfo(pending, onSetup = { step = "setup" }, onLogin = { step = "login" }, onError = { error = it; Store.pin = "" })
+                        server = pending
+                    }
+                })
+                TextButton(onClick = { step = "server"; fp = ""; error = "" }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Stimmt nicht – abbrechen", color = Pal.red)
+                }
             }
             "setup" -> {
                 CardBox {
@@ -302,9 +329,20 @@ fun AuthScreen(onDone: () -> Unit) {
                 })
             }
         }
-        if (step != "server") TextButton(onClick = { step = "server"; error = "" }, modifier = Modifier.padding(top = 8.dp)) {
+        if (step != "server" && step != "pin") TextButton(onClick = { step = "server"; error = "" }, modifier = Modifier.padding(top = 8.dp)) {
             Text("Anderen Server wählen", color = Pal.muted)
         }
+    }
+}
+
+/** Saves the server and decides between first-time setup and login. */
+private suspend fun connectInfo(hostPort: String, onSetup: () -> Unit, onLogin: () -> Unit, onError: (String) -> Unit) {
+    val setup = Api.obj("GET", "/api/info", server = hostPort).optBoolean("setupRequired")
+    Store.server = hostPort
+    when {
+        !setup -> onLogin()
+        BuildConfig.ADMIN -> onSetup()
+        else -> onError("Server ist noch nicht eingerichtet. Der Admin richtet ihn mit der Admin-App ein.")
     }
 }
 
@@ -319,6 +357,7 @@ fun Home(onLogout: () -> Unit) {
         add("Profil" to Icons.Rounded.Person)
     }
     PermissionGate()
+    LaunchedEffect(Unit) { Updater.check() }
     Scaffold(
         containerColor = Pal.bg,
         bottomBar = {
@@ -428,6 +467,19 @@ fun DialerTab() {
             ) {
                 Text(notice, color = Pal.amber, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = { Phone.start(ctx) }) { Text("Hier verbinden", color = Pal.amber) }
+            }
+        }
+        val update by Updater.available.collectAsState()
+        val scope = rememberCoroutineScope()
+        update?.let { u ->
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Pal.accent.copy(alpha = 0.12f)).padding(start = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.SystemUpdate, null, tint = Pal.accent, modifier = Modifier.size(18.dp))
+                Text("Update ${u.tag.removePrefix("v")} verfügbar", color = Pal.text, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 10.dp))
+                TextButton(onClick = { scope.launch { Updater.install(ctx, u) } }) { Text("Installieren", color = Pal.accent) }
             }
         }
         if (call.phase == Phase.Idle && call.info.isNotEmpty()) {
@@ -565,6 +617,22 @@ fun ProfileTab(onLogout: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Text("Server: ${Store.server}", fontFamily = Mono, fontSize = 13.sp, color = Pal.muted)
+            Text(if (Store.pin.isEmpty()) "Verbindung: Tailscale (WireGuard)" else "Verbindung: HTTPS, Schlüssel ${Store.pin.take(19)}…",
+                fontSize = 13.sp, color = Pal.muted)
+        }
+
+        val upd by Updater.available.collectAsState()
+        val updStatus by Updater.status.collectAsState()
+        CardBox {
+            SectionLabel("App-Updates")
+            Spacer(Modifier.height(6.dp))
+            Text("Installiert: ${BuildConfig.VERSION_NAME}", fontSize = 14.sp)
+            if (updStatus.isNotEmpty()) Text(updStatus, color = Pal.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { scope.launch { Updater.check(force = true) } }) { Text("Nach Updates suchen") }
+                upd?.let { u -> Button(onClick = { scope.launch { Updater.install(ctx, u) } }) { Text("Installieren") } }
+            }
         }
 
         CardBox {

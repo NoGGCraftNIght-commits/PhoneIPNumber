@@ -151,6 +151,13 @@ func TestFlow(t *testing.T) {
 		t.Fatal("host guard", res.StatusCode)
 	}
 
+	// dashboard is served with a strict CSP
+	res, err := http.Get(srv.URL + "/")
+	if err != nil || res.StatusCode != 200 || !strings.Contains(res.Header.Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatal("dashboard", err, res)
+	}
+	res.Body.Close()
+
 	// key revoke
 	c.want(200, "DELETE", "/api/users/4/apikey", admTok, nil)
 	c.want(401, "GET", "/api/me", botKey, nil)
@@ -171,7 +178,7 @@ func TestNumbers(t *testing.T) {
 }
 
 func TestTURN(t *testing.T) {
-	srv, err := startTURN("127.0.0.1", 34781, "s3cret")
+	srv, err := startTURN("127.0.0.1", "127.0.0.1", 34781, "s3cret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,5 +202,17 @@ func TestTURN(t *testing.T) {
 	}
 	if _, err := relay.WriteTo([]byte("x"), &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 49170}); err != nil {
 		t.Fatal("permission to own relay must work:", err)
+	}
+}
+
+func TestCertStable(t *testing.T) {
+	dir := t.TempDir()
+	_, fp1, err := loadOrCreateCert(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fp2, _ := loadOrCreateCert(dir)
+	if fp1 != fp2 || len(fp1) != 79 { // 16 groups of 4 hex + 15 spaces
+		t.Fatal("fingerprint must survive restarts", fp1, fp2)
 	}
 }

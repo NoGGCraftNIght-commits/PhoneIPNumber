@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneIPNumber Admin</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<!-- connect: setup or login -->
+<main id="auth" class="auth" hidden>
+  <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1C10.61 21 3 13.39 3 4c0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg></div>
+  <h1>PhoneIPNumber Admin</h1>
+  <p class="muted" id="authSub">Anmelden</p>
+
+  <form id="setupForm" hidden>
+    <div class="note">
+      <b>Erster Start.</b> Den Einrichtungscode zeigt der Server im Log:
+      <code>journalctl -u phoneipnumber | grep Setup | tail -1</code>
+    </div>
+    <label>Einrichtungscode<input name="code" class="mono" placeholder="XXXXX-XXXXX" autocomplete="off" required></label>
+    <label>Admin-Benutzername<input name="username" autocomplete="username" required></label>
+    <label>Passwort (min. 8)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Passwort wiederholen<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p class="error" data-error></p>
+    <button class="primary">Server einrichten</button>
+  </form>
+
+  <form id="loginForm" hidden>
+    <label>Benutzername<input name="username" autocomplete="username" required></label>
+    <label>Passwort<input name="password" type="password" autocomplete="current-password" required></label>
+    <p class="error" data-error></p>
+    <button class="primary">Anmelden</button>
+  </form>
+</main>
+
+<!-- dashboard -->
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><div class="logo sm" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1C10.61 21 3 13.39 3 4c0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg></div><span>PhoneIPNumber <em>Admin</em></span></div>
+    <div class="me"><span id="meName"></span><span class="mono muted" id="meNumber"></span>
+      <button class="ghost" id="pwBtn">Passwort</button><button class="ghost danger" id="logoutBtn">Abmelden</button></div>
+  </header>
+
+  <section class="wrap">
+    <div class="head">
+      <div><h2>Konten</h2><p class="muted" id="stats"></p></div>
+      <div class="actions">
+        <input id="search" type="search" placeholder="Suchen…" aria-label="Konten suchen">
+        <button class="primary" id="newBtn">+ Konto</button>
+      </div>
+    </div>
+    <p class="error" id="listError"></p>
+    <div id="list" class="list" aria-live="polite"></div>
+    <p class="muted small">Anrufe gehen nur in den Apps.</p>
+    <p class="muted small" id="fpBox" hidden>Server-Fingerprint (HTTPS): <span class="mono" data-fp></span><br>Diesen Code zeigt die App beim ersten Verbinden ohne Tailscale. Er muss übereinstimmen.</p>
+  </section>
+</div>
+
+<!-- create -->
+<dialog id="createDlg">
+  <form method="dialog" id="createForm">
+    <h3>Neues Konto</h3>
+    <div class="seg" role="radiogroup" aria-label="Typ">
+      <label><input type="radio" name="role" value="user" checked> Person</label>
+      <label><input type="radio" name="role" value="bot"> Bot</label>
+    </div>
+    <label>Benutzername<input name="username" autocomplete="off" required minlength="3"></label>
+    <label data-for="user">Passwort
+      <span class="row"><input name="password" class="mono" autocomplete="off"><button type="button" class="ghost" data-gen>Neu</button><button type="button" class="ghost" data-copy="password">Kopieren</button></span>
+    </label>
+    <label>Nummer (optional)<input name="number" class="mono" placeholder="automatisch" autocomplete="off"></label>
+    <p class="muted small" data-for="bot" hidden>Bots melden sich mit einem API-Key an. Er wird nach dem Erstellen einmal angezeigt.</p>
+    <p class="error" data-error></p>
+    <div class="btns"><button type="button" class="ghost" data-close>Abbrechen</button><button class="primary" value="ok">Erstellen</button></div>
+  </form>
+</dialog>
+
+<!-- edit -->
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <div class="who"><div class="avatar" id="eAvatar"></div><div><h3 id="eName"></h3><p class="mono muted" id="eMeta"></p></div></div>
+
+    <h4>Nummer</h4>
+    <span class="row"><input name="number" class="mono" autocomplete="off"><button type="button" class="ghost" id="eNumberSave">Speichern</button></span>
+
+    <div id="ePwBox">
+      <h4>Passwort zurücksetzen</h4>
+      <span class="row"><input name="password" class="mono" autocomplete="off" placeholder="Neues Passwort"><button type="button" class="ghost" data-gen>Neu</button><button type="button" class="ghost" id="ePwSave">Setzen</button></span>
+    </div>
+
+    <h4>API-Key</h4>
+    <p class="muted small" id="eKeyInfo"></p>
+    <span class="row"><button type="button" class="ghost" id="eKeyNew"></button><button type="button" class="ghost danger" id="eKeyRevoke">Widerrufen</button></span>
+
+    <div id="eDangerBox">
+      <h4>Konto</h4>
+      <label class="switch"><input type="checkbox" id="eDisabled"> Gesperrt <span class="muted small">(kann sich nicht anmelden und nicht angerufen werden)</span></label>
+      <button type="button" class="ghost danger" id="eDelete">Konto löschen</button>
+    </div>
+
+    <p class="ok" id="eOk"></p>
+    <p class="error" data-error></p>
+    <div class="btns"><button type="button" class="ghost" data-close>Schließen</button></div>
+  </form>
+</dialog>
+
+<!-- api key shown once -->
+<dialog id="keyDlg">
+  <form method="dialog">
+    <h3 id="keyTitle">API-Key</h3>
+    <input id="keyValue" class="mono key" readonly>
+    <p class="warn small">Wird nur jetzt angezeigt. Der Server speichert nur einen Hash.</p>
+    <p class="muted small mono">Header: Authorization: Bearer &lt;key&gt;</p>
+    <div class="btns"><button type="button" class="ghost" data-copy-el="keyValue">Kopieren</button><button class="primary">Fertig</button></div>
+  </form>
+</dialog>
+
+<!-- own password -->
+<dialog id="pwDlg">
+  <form method="dialog" id="pwForm">
+    <h3>Eigenes Passwort ändern</h3>
+    <label>Aktuelles Passwort<input name="old" type="password" autocomplete="current-password" required></label>
+    <label>Neues Passwort (min. 8)<input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p class="error" data-error></p>
+    <div class="btns"><button type="button" class="ghost" data-close>Abbrechen</button><button class="primary" value="ok">Speichern</button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
