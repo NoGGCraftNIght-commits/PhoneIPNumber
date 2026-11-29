@@ -1,0 +1,28 @@
+[Unit]
+Description=PhoneIPNumber server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=phoneipnumber
+ExecStart=/usr/local/bin/phoneipnumber -data /var/lib/phoneipnumber
+# Exits if the Tailscale address is not up yet; retry until it is.
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+UMask=0077
+ReadWritePaths=/var/lib/phoneipnumber
+
+[Install]
+WantedBy=multi-user.target

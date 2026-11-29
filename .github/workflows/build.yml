@@ -1,0 +1,60 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One job, no artifacts (account artifact quota is full): build everything and attach to a release.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Server test + build
+        working-directory: server
+        run: |
+          go test ./...
+          mkdir -p ../dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" -o ../dist/phoneipnumber-server-linux-$arch .
+          done
+          cp ../deploy/install.sh ../deploy/phoneipnumber.service ../dist/
+
+      - name: Own signing key (optional)
+        env:
+          KS: ${{ secrets.KEYSTORE_BASE64 }}
+        if: env.KS != ''
+        run: echo "$KS" | base64 -d > android/release.jks
+      - name: Build APKs
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle --no-daemon assembleUserRelease assembleAdminRelease
+          cp app/build/outputs/apk/user/release/*.apk ../dist/PhoneIPNumber.apk
+          cp app/build/outputs/apk/admin/release/*.apk ../dist/PhoneIPNumber-Admin.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: PhoneIPNumber 1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: dist/*

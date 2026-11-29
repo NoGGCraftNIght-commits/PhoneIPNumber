@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain HTTP is allowed because traffic runs inside Tailscale (WireGuard-encrypted).
+     The app itself refuses any server address outside 100.64.0.0/10 or *.ts.net. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
